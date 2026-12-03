@@ -1094,7 +1094,7 @@ runRendererComponent(rendererComponents,"search",()=>{
   async function search(q,{automatic=false,force=false}={}){
     q=clean(q);if(!enabled||(!opened&&!automatic))return;
     clearTimeout(debounce);
-    if(!force&&activeQuery===q&&ui.list.childElementCount>0){if(automatic&&!dismissed)setOpened(true);return}
+    if(!force&&activeQuery===q&&ui.list.childElementCount>0){return}
     activeQuery=q;const seq=++querySeq;
     setStatus('Поиск в базе…');showEmpty(false);ui.list.replaceChildren();updateLauncher(0);
     const r=await send({type:'search',query:q});
@@ -1104,7 +1104,7 @@ runRendererComponent(rendererComponents,"search",()=>{
     renderResults(rows);updateLauncher(total);
     setStatus(total>0?(total>rows.length?'Показано '+rows.length+' из '+total:'Результаты из локальной базы'):q?'Ничего не найдено':'Каталог пуст');
     showEmpty(!total,q?'Запись не найдена':'Нет доступных записей',q?'Попробуй другое название, исполнителя или ID.':'Обнови базу в настройках и повтори поиск.');
-    if(automatic&&total>0&&rows.length>0&&!dismissed)setOpened(true)
+    void 0
   }
   function queueSearch(q,automatic=false,force=false){clearTimeout(debounce);querySeq++;debounce=setTimeout(()=>search(q,{automatic,force}),250)}
   function manualOpen(allowEmpty=false){

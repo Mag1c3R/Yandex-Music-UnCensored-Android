@@ -59,6 +59,9 @@ function androidIsolated(){
     ["background:var(--lime);color:#182010","background:var(--lime);color:#000"],
     // URL/route watcher of the restored-tracks search: 850 ms is needlessly busy on a phone.
     ["syncSite()},850);","syncSite()},2000);"],
+    // Searching on the site must not pop up the restored-tracks window: it opens only from the gear panel.
+    ["{if(automatic&&!dismissed)setOpened(true);return}","{return}"],
+    ["if(automatic&&total>0&&rows.length>0&&!dismissed)setOpened(true)","void 0"],
   ];
   for(const [from,to] of swaps){if(!b.includes(from))throw Error('bundle changed, cannot patch: '+from);b=b.replace(from,to)}
   // Remaining lime-green tints of the desktop look → yellow tints of the Yandex palette.

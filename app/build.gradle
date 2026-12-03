@@ -1,0 +1,49 @@
+plugins {
+    id 'com.android.application'
+}
+
+def versionProps = new Properties()
+file('../version.properties').withInputStream { versionProps.load(it) }
+
+android {
+    namespace 'io.github.mag1c3r.ymuc'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.mag1c3r.ymuc'
+        minSdk 26
+        targetSdk 35
+        versionCode versionProps['versionCode'] as int
+        versionName versionProps['versionName']
+        buildConfigField 'String', 'UPDATE_REPO', '"Mag1c3R/Yandex-Music-UnCensored-Android"'
+    }
+
+    signingConfigs {
+        release {
+            // CI passes a stable key so every release can update the previous one.
+            def ks = System.getenv('YMUC_KEYSTORE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('YMUC_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('YMUC_KEY_ALIAS')
+                keyPassword System.getenv('YMUC_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig System.getenv('YMUC_KEYSTORE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+}

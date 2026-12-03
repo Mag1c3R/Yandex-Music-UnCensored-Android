@@ -1,0 +1,82 @@
+name: Release APK
+
+# Push to main with a new versionName in version.properties → a signed APK is built
+# and published as release v<versionName>. Installed apps offer the update on launch.
+on:
+  push:
+    branches: [main]
+    paths: ['version.properties']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: v
+        run: |
+          v=$(sed -n 's/^versionName=//p' version.properties | tr -d '\r')
+          code=$(sed -n 's/^versionCode=//p' version.properties | tr -d '\r')
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || { echo "::error::bad versionName '$v'"; exit 1; }
+          [[ "$code" =~ ^[0-9]+$ ]] || { echo "::error::bad versionCode '$code'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "Release v$v already exists, nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        if: steps.v.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: actions/setup-node@v4
+        if: steps.v.outputs.skip != 'true'
+        with:
+          node-version: '22'
+
+      - name: Generate mod assets
+        if: steps.v.outputs.skip != 'true'
+        run: node tools/build-assets.cjs
+
+      - name: Build signed APK
+        if: steps.v.outputs.skip != 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.YMUC_KEYSTORE_B64 }}
+          YMUC_KEYSTORE_PASSWORD: ${{ secrets.YMUC_KEYSTORE_PASSWORD }}
+          YMUC_KEY_ALIAS: ${{ secrets.YMUC_KEY_ALIAS }}
+          YMUC_KEY_PASSWORD: ${{ secrets.YMUC_KEY_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::YMUC_KEYSTORE_B64 secret is missing"; exit 1; }
+          export YMUC_KEYSTORE="$RUNNER_TEMP/release.jks"
+          echo "$KEYSTORE_B64" | base64 -d > "$YMUC_KEYSTORE"
+          ./gradlew --no-daemon assembleRelease
+          rm -f "$YMUC_KEYSTORE"
+          apk=app/build/outputs/apk/release/app-release.apk
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/apksigner" verify --print-certs "$apk" | tee certs.txt
+          # Every release must be signed with the same key, or installed apps cannot update.
+          grep -qi "certificate SHA-256 digest: 17f8b7c157839e5afa2ad0ff65a16f7d49593c2360bfe3bc9cdfdc2a36d89b03" certs.txt \
+            || { echo "::error::APK is not signed with the release key"; exit 1; }
+          cp "$apk" Yandex-Music-UnCensored.apk
+          sha256sum Yandex-Music-UnCensored.apk | tee Yandex-Music-UnCensored.apk.sha256
+
+      - name: Publish release
+        if: steps.v.outputs.skip != 'true'
+        run: |
+          v=${{ steps.v.outputs.version }}
+          awk -v v="$v" '$0 ~ "^## "v"( |$)" {on=1; next} /^## / {if(on) exit} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Версия $v" > notes.md
+          gh release create "v$v" Yandex-Music-UnCensored.apk Yandex-Music-UnCensored.apk.sha256 \
+            --title "v$v" --notes-file notes.md --latest

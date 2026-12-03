@@ -74,6 +74,9 @@ public class MainActivity extends Activity {
 
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Music keeps playing with the app in the background or the screen off. By default
+        // Android then lowers the page renderer's priority, and audio starts to crackle.
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -101,6 +104,7 @@ public class MainActivity extends Activity {
                     String action = arg instanceof JSONObject ? ((JSONObject) arg).optString("action") : "";
                     String value = "null";
                     if (action.equals("info")) value = new JSONObject().put("version", BuildConfig.VERSION_NAME).toString();
+                    else if (action.equals("auth")) value = new JSONObject().put("signedIn", hasYandexSession()).toString();
                     else if (action.equals("checkUpdate") && updater != null) updater.check(true);
                     reply.postMessage("{\"kind\":\"reply\",\"id\":" + id + ",\"value\":" + value + "}");
                     return;
@@ -166,6 +170,17 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (updater != null) updater.check(false); // at most every few hours
+    }
+
+    /** Yandex ID session cookie (HttpOnly, so only the app can see it). No cookie = not signed in. */
+    static boolean hasYandexSession() {
+        String c = CookieManager.getInstance().getCookie(HOME);
+        if (c == null) return false;
+        for (String part : c.split(";")) {
+            String p = part.trim();
+            if (p.startsWith("Session_id=")) return p.length() > 11 && !p.startsWith("Session_id=noauth");
+        }
+        return false;
     }
 
     /** Desktop Chrome UA with the same engine version as this WebView. */

@@ -56,6 +56,8 @@ final class ServiceHost {
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(context))
                 .build();
         view = new WebView(context);
+        // A hidden helper: it never needs to hold the renderer above the music page.
+        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true);
         WebSettings s = view.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);

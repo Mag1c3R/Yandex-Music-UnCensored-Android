@@ -54,16 +54,23 @@ function androidIsolated(){
     ["root.append(panel,launcher);","launcher.hidden=true;root.append(panel,launcher);"],
     // Restored-tracks window in the Yandex palette (same as the settings panel).
     ["--ink:#f4f3ef;--muted:#a6a8ad;--base:#0c0d0f;--layer:#17191c;--edge:#303237;--lime:#d9ff65;",
+     "--ink:#fff;--muted:rgba(255,255,255,.6);--base:#121212;--layer:#1d1d1d;--edge:rgba(255,255,255,.1);--lime:#ff0;",
      "--ink:#fff;--muted:rgba(255,255,255,.6);--base:#121212;--layer:#1d1d1d;--edge:rgba(255,255,255,.1);--lime:#ff0;"],
-    ['font:13px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif','font:14px/1.45 "YS Text",system-ui,sans-serif'],
-    ["background:var(--lime);color:#182010","background:var(--lime);color:#000"],
+    ['font:13px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif','font:14px/1.45 "YS Text",system-ui,sans-serif','font:14px/1.45 "YS Text"'],
+    ["background:var(--lime);color:#182010","background:var(--lime);color:#000","--lime:#ff0;"],
     // URL/route watcher of the restored-tracks search: 850 ms is needlessly busy on a phone.
     ["syncSite()},850);","syncSite()},2000);"],
     // Searching on the site must not pop up the restored-tracks window: it opens only from the gear panel.
-    ["{if(automatic&&!dismissed)setOpened(true);return}","{return}"],
-    ["if(automatic&&total>0&&rows.length>0&&!dismissed)setOpened(true)","void 0"],
+    ["{if(automatic&&!dismissed)setOpened(true);return}","{return}",null],
+    ["if(automatic&&total>0&&rows.length>0&&!dismissed)setOpened(true)","void 0",null],
   ];
-  for(const [from,to] of swaps){if(!b.includes(from))throw Error('bundle changed, cannot patch: '+from);b=b.replace(from,to)}
+  // Swaps marked `done` may already be part of the shared mod (Yandex-Music-UnCensored-Core):
+  // then their marker must be present instead. Anything else missing means the bundle changed.
+  for(const [from,to,done] of swaps){
+    if(b.includes(from)){b=b.replace(from,to);continue}
+    if(done!==undefined&&(done===null?true:b.includes(done)))continue;
+    throw Error('bundle changed, cannot patch: '+from);
+  }
   // Remaining lime-green tints of the desktop look → yellow tints of the Yandex palette.
   const tints={'#e8ffaf':'#ffff99','#efffc455':'#ffff6655','#a6c45b':'#e6e600','#687c43':'#6b6b1f','#65754a':'#66662a','#3a4b29':'#3d3d14',
     '#37412b':'#3a3a1a','#373b30':'#3a3a33','#353d29':'#3a3a1c','#2c3720':'#3a3a10','#2b3026':'#2e2e26','#25301b':'#333310','#222823':'#262622','#1b2017':'#22221a'};

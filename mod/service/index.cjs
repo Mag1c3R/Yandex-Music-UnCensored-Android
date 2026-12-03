@@ -371,7 +371,11 @@ function register(electron,validateEvent,options={}){
   const service=createService({storagePath:path.join(electron.app.getPath('userData'),'ymuc','settings.json'),seedCatalog,...transport,...options});
   const renderers=new Set();
   const valid=event=>{try{return validateEvent(event)===true}catch{return false}};
-  for(const [suffix,fn] of Object.entries({message:service.sendMessage,get:service.get,set:service.set})){
+  // macOS port: self-update from GitHub releases (service/updater.cjs).
+  let updater=null;try{updater=require('./updater.cjs').createUpdater(electron);updater.start()}catch{}
+  const message=value=>value&&typeof value==='object'&&/^app-update-(status|check|install)$/.test(value.type)
+    ?(updater?updater.handle(value):{ok:false,error:'Обновление недоступно'}):service.sendMessage(value);
+  for(const [suffix,fn] of Object.entries({message,get:service.get,set:service.set})){
     electron.ipcMain.handle('ymuc:'+suffix,async(event,value)=>{
       if(!valid(event))throw Error('Недопустимый источник IPC');
       renderers.add(event.sender);

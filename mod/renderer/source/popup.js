@@ -115,7 +115,7 @@ $('open').addEventListener('click',async()=>{
 });
 
 // Atmosphere and stage preferences are independent of the catalog/anti-censor state.
-const modes={cover:'modeCover',pulse:'modePulse',orbit:'modeOrbit'};
+const modes={cover:'modeCover'};
 const prefKeys=['themeEnabled','stageMode','stageIntensity','stageParticles','allowExternalSources'];
 const prefs={themeEnabled:true,stageMode:'cover',stageIntensity:65,stageParticles:false,allowExternalSources:false};
 const revisions=Object.fromEntries(prefKeys.map(key=>[key,0]));

@@ -88,3 +88,7 @@ node tools/build-assets.cjs
 ## Важно
 
 Это неофициальный проект, он не связан с Яндексом. Мод не меняет каталог Яндекса и не заменяет подписку Плюс. Используйте записи, на которые у вас есть права.
+
+## Общий исходник мода
+
+Мод в этой версии — копия общего исходника [Yandex-Music-UnCensored-Core](https://github.com/Mag1c3R/Yandex-Music-UnCensored-Core), одного для macOS, Windows, Android и расширения. Коммит Core записан в `core.lock`, CI проверяет, что копия не разошлась с ним. Правки мода делаются в Core и копируются командой `node tools/sync.mjs apply android <репозиторий>`.

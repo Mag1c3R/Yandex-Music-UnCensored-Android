@@ -2,12 +2,11 @@ package io.github.mag1c3r.ymuc;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DownloadManager;
-import android.content.BroadcastReceiver;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -23,6 +22,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -31,9 +31,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Checks GitHub releases of this repository for a newer APK, downloads it with the
- * system download manager, verifies its SHA-256 against GitHub and opens the
- * Android installer. Android itself refuses an APK signed with another key.
+ * Checks GitHub releases of this repository for a newer APK, downloads it into a
+ * PackageInstaller session, verifies its SHA-256 against GitHub and lets Android
+ * install it after the user confirms. Android itself refuses an APK signed with another key.
  */
 final class Updater {
     private static final String TAG = "YMUC";
@@ -44,7 +44,6 @@ final class Updater {
     private final SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private BroadcastReceiver receiver;
     private boolean busy;
 
     Updater(Activity activity) {
@@ -133,74 +132,83 @@ final class Updater {
             } catch (Exception ignored) { }
             return;
         }
+        // Leftovers of the old download-manager updater (0.1.0).
         File dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (dir != null) {
             File[] old = dir.listFiles((f, n) -> n.endsWith(".apk"));
             if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
                 f.delete();
         }
-        DownloadManager dm = activity.getSystemService(DownloadManager.class);
-        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(r.url))
-                .setTitle("YM UnCensored " + r.version)
-                .setMimeType("application/vnd.android.package-archive")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-                .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, "ymuc-" + r.version + ".apk");
-        long id = dm.enqueue(req);
+        busy = true;
         toast("Скачиваем обновление " + r.version + "…");
-        if (receiver != null) try { activity.unregisterReceiver(receiver); } catch (Exception ignored) { }
-        receiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return;
-                try { activity.unregisterReceiver(this); } catch (Exception ignored) { }
-                receiver = null;
-                io.execute(() -> verifyAndInstall(dm, id, r));
-            }
-        };
-        IntentFilter f = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        if (Build.VERSION.SDK_INT >= 33) activity.registerReceiver(receiver, f, Context.RECEIVER_EXPORTED);
-        else activity.registerReceiver(receiver, f);
-    }
-
-    private void verifyAndInstall(DownloadManager dm, long id, Release r) {
-        Uri uri = dm.getUriForDownloadedFile(id);
-        String error = null;
-        try {
-            if (uri == null) throw new IllegalStateException("загрузка не завершилась");
-            if (r.sha256 != null) {
-                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-                }
-                StringBuilder hex = new StringBuilder();
-                for (byte b : md.digest()) hex.append(String.format("%02x", b));
-                if (!hex.toString().equals(r.sha256)) throw new IllegalStateException("контрольная сумма не совпала");
-            }
-        } catch (Exception e) {
-            error = e.getMessage();
-            Log.w(TAG, "update download", e);
-        }
-        String err = error;
-        main.post(() -> {
-            if (err != null) {
-                toast("Обновление не установлено: " + err);
-                dm.remove(id);
-                return;
-            }
+        io.execute(() -> {
+            String error = null;
             try {
-                activity.startActivity(new Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK));
+                install(r);
             } catch (Exception e) {
-                toast("Не удалось открыть установщик");
+                error = e.getMessage();
+                Log.w(TAG, "update", e);
             }
+            String err = error;
+            main.post(() -> {
+                busy = false;
+                if (err != null) toast("Обновление не установлено: " + err);
+            });
         });
     }
 
+    /**
+     * Streams the APK straight into a PackageInstaller session while hashing it.
+     * Only a file whose SHA-256 matches the GitHub release is committed; Android then
+     * asks the user to confirm (InstallReceiver) and checks the signature itself.
+     */
+    private void install(Release r) throws Exception {
+        PackageInstaller pi = activity.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(activity.getPackageName());
+        int sid = pi.createSession(params);
+        boolean committed = false;
+        try (PackageInstaller.Session session = pi.openSession(sid)) {
+            HttpURLConnection c = (HttpURLConnection) new URL(r.url).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            try {
+                if (c.getResponseCode() != 200) throw new IllegalStateException("GitHub " + c.getResponseCode());
+                String host = c.getURL().getHost();
+                if (!"https".equals(c.getURL().getProtocol()) || !(host.equals("github.com") || host.endsWith(".githubusercontent.com")))
+                    throw new IllegalStateException("неожиданный адрес загрузки");
+                long length = c.getContentLengthLong();
+                if (length > 200L * 1024 * 1024) throw new IllegalStateException("файл слишком большой");
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                long total = 0;
+                try (InputStream in = c.getInputStream(); OutputStream out = session.openWrite("base.apk", 0, length > 0 ? length : -1)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > 200L * 1024 * 1024) throw new IllegalStateException("файл слишком большой");
+                        md.update(buf, 0, n);
+                        out.write(buf, 0, n);
+                    }
+                    session.fsync(out);
+                }
+                if (length > 0 && total != length) throw new IllegalStateException("файл скачан не полностью");
+                StringBuilder hex = new StringBuilder();
+                for (byte b : md.digest()) hex.append(String.format("%02x", b));
+                if (r.sha256 != null && !hex.toString().equals(r.sha256)) throw new IllegalStateException("контрольная сумма не совпала");
+            } finally {
+                c.disconnect();
+            }
+            Intent done = new Intent(activity, InstallReceiver.class);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            session.commit(PendingIntent.getBroadcast(activity, sid, done, flags).getIntentSender());
+            committed = true;
+        } finally {
+            if (!committed) try { pi.abandonSession(sid); } catch (Exception ignored) { }
+        }
+    }
+
     void destroy() {
-        if (receiver != null) try { activity.unregisterReceiver(receiver); } catch (Exception ignored) { }
         io.shutdownNow();
     }
 

@@ -18,7 +18,7 @@ function buildRendererMainBundle(){
   // its pure utilities into its page world rather than module.exports.
   return '(()=>{\n"use strict";\n'+base+
     'if(!canBridge(location)||window.__fkBrowserInstalled)return;\n'+
-    'const module=undefined;\n'+helper(trackIdFromNativeUrl)+helper(readDesktopTrackIdentity)+script('core.js')+script('player.js')+'\n})();';
+    'const module=undefined;\n'+helper(trackIdFromNativeUrl)+helper(readDesktopTrackIdentity)+script('restore.js')+script('core.js')+script('player.js')+'\n})();';
 }
 function settingsCSS(){
   // The original popup rules are reused inside a closed shadow root, with

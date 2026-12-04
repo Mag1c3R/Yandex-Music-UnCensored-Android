@@ -151,6 +151,51 @@ const defs={
     }
     return map;
   }
+  // Display metadata from a v2 list (FckCensor format, MIT): original titles, covers and the
+  // places of tracks cut out of albums and artist pages. Only Yandex's own image CDN is kept,
+  // so applying it never makes the page load images from third-party hosts.
+  const COVER=/^avatars\.yandex\.net\/get-music-content\/[0-9]{1,12}\/[A-Za-z0-9._-]{1,120}\/%%$/;
+  function metaArtists(v){
+    if(!Array.isArray(v))return undefined;
+    const out=v.slice(0,20).map(a=>({id:id(a?.id),name:cleanText(a?.name)})).filter(a=>a.id&&a.name);
+    return out.length?out:undefined;
+  }
+  function v2Meta(value){
+    const tracks={},albums={},artistsInsertions={};let nTracks=0,nAlbums=0,nIns=0;
+    if(!Array.isArray(value?.sources))return {tracks,albums,artistsInsertions};
+    const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+    for(const src of value.sources.slice(0,200)){
+      if(!plain(src))continue;
+      if(plain(src.tracks))for(const [k,v] of Object.entries(src.tracks)){
+        const key=id(k);if(!key||synthetic(key)||!plain(v)||nTracks>=30000)continue;
+        const t={},title=cleanText(v.title),a=metaArtists(v.artists),d=duration(v.durationMs);
+        if(title)t.title=title;if(a)t.artists=a;if(d)t.durationMs=d;
+        if(typeof v.coverUri==='string'&&COVER.test(v.coverUri))t.coverUri=v.coverUri;
+        if(!Object.keys(t).length)continue;
+        if(!tracks[key])nTracks++;tracks[key]={...tracks[key],...t};
+      }
+      if(plain(src.albums))for(const [k,v] of Object.entries(src.albums)){
+        const key=id(k);if(!key||!plain(v)||nAlbums>=2000)continue;
+        const al={},title=cleanText(v.title),a=metaArtists(v.artists);
+        if(title)al.title=title;if(a)al.artists=a;
+        if(typeof v.coverUri==='string'&&COVER.test(v.coverUri))al.coverUri=v.coverUri;
+        if(Array.isArray(v.volumes)){
+          let n=0;const vols=v.volumes.slice(0,20).map(vol=>Array.isArray(vol)?vol.map(x=>id(plain(x)?x.id:x)).filter(x=>x&&!synthetic(x)&&n++<500):[]);
+          if(vols.some(x=>x.length))al.volumes=vols;
+        }
+        if(!Object.keys(al).length)continue;
+        if(!albums[key])nAlbums++;albums[key]={...albums[key],...al};
+      }
+      if(plain(src.artistsInsertions))for(const [k,v] of Object.entries(src.artistsInsertions)){
+        const key=id(k);if(!key||!plain(v)||!Array.isArray(v.tracks)||nIns>=2000)continue;
+        const list=v.tracks.slice(0,200).map(x=>({releaseId:id(x?.releaseId),index:Number.isSafeInteger(x?.index)&&Math.abs(x.index)<=1000?x.index:-1})).filter(x=>x.releaseId&&!synthetic(x.releaseId));
+        if(!list.length)continue;nIns++;
+        const seen=new Set((artistsInsertions[key]?.tracks||[]).map(x=>x.releaseId));
+        artistsInsertions[key]={tracks:[...(artistsInsertions[key]?.tracks||[]),...list.filter(x=>!seen.has(x.releaseId)&&seen.add(x.releaseId))]};
+      }
+    }
+    return {tracks,albums,artistsInsertions};
+  }
   function decodedText(v){return cleanText(v.replace(/\\([\\[\]()*_|`])/g,'$1').replace(/&(?:amp|lt|gt|quot|apos|#39);/g,x=>({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'",'&#39;':"'"})[x]))}
   function markdownNames(body){
     const map=new Map();if(typeof body!=='string')return map;
@@ -197,7 +242,7 @@ const defs={
   function replacement(old,key,url){return {trackId:old.trackId??String(key),realId:old.realId??String(key),codec:'mp3',bitrate:320,transport:'raw',quality:old.quality||'hq',gain:false,urls:[url],url}}
   function replaceSingle(o,key,url){const k=infoField(o);return k&&id(key)&&typeof url==='string'&&url.startsWith('blob:')&&isPlayable(o[k],key)?{...o,[k]:replacement(o[k],key,url)}:o}
   function replaceBatch(o,map){const k=batchField(o);if(!k)return o;let changed=false;const result=o[k].map(entry=>{const key=id(entry?.trackId),url=map.get(key);if(!url||!String(url).startsWith('blob:')||!isPlayable(entry,key))return entry;changed=true;return replacement(entry,key,url)});return changed?{...o,[k]:result}:o}
-  return Object.freeze({id,synthetic,allowedUrl,audioUrl,catalog,projectIndex,projectCatalog,supplementalCatalog,v2Catalog,markdownNames,mergeCatalog,searchIndex,audioType,infoField,batchField,isPlayable,replaceSingle,replaceBatch});
+  return Object.freeze({id,synthetic,allowedUrl,audioUrl,catalog,projectIndex,projectCatalog,supplementalCatalog,v2Catalog,v2Meta,markdownNames,mergeCatalog,searchIndex,audioType,infoField,batchField,isPlayable,replaceSingle,replaceBatch});
 });
 
 },
@@ -504,18 +549,18 @@ function restoreProject(saved,parse){
   try{return {raw:saved.raw,parsed:parse(saved.raw),updated:saved.updated}}catch{return null}
 }
 function savedProject(value){return value?{raw:value.raw,updated:value.updated}:null}
-function assemble({legacy=new Map(),v2=new Map(),legacyNames=new Map(),v2Names=new Map(),ownIndex=null,ownCatalog=null,ownState='unavailable',updated=0,partial=true,error='',sourceStatus=idleSources()}){
+function assemble({legacy=new Map(),v2=new Map(),v2Meta=null,legacyNames=new Map(),v2Names=new Map(),ownIndex=null,ownCatalog=null,ownState='unavailable',updated=0,partial=true,error='',sourceStatus=idleSources()}){
   const entries=ownCatalog?.parsed||new Map();
   const names=new Map(legacyNames);for(const [id,n] of v2Names){const old=names.get(id)||{};names.set(id,{title:n.title||old.title||'',artists:n.artists||old.artists||''})}
   const index=C.mergeCatalog(legacy,v2,names,EXTRAS);
-  return {legacy,v2,legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,entries,index,sourceStatus};
+  return {legacy,v2,v2Meta,legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,entries,index,sourceStatus};
 }
 function restoreCache(value){
   if(!obj(value)||![1,CACHE_VERSION].includes(value.version))return null;
   const ownIndex=restoreProject(value.ownIndex,C.projectIndex),ownCatalog=restoreProject(value.ownCatalog,C.projectCatalog);
   // A restored document is cached; only a new successful fetch can mark it ready.
   const ownState=ownIndex||ownCatalog?'cached':'unavailable';
-  const restored=assemble({legacy:restoreExternal(value.legacy),v2:restoreExternal(value.v2),legacyNames:restoreNames(value.legacyNames),v2Names:restoreNames(value.v2Names),ownIndex,ownCatalog,ownState,
+  const restored=assemble({legacy:restoreExternal(value.legacy),v2:restoreExternal(value.v2),v2Meta:obj(value.v2Meta)?C.v2Meta({sources:[value.v2Meta]}):null,legacyNames:restoreNames(value.legacyNames),v2Names:restoreNames(value.v2Names),ownIndex,ownCatalog,ownState,
     updated:stamp(value.updated),partial:value.partial===true||!ownIndex||!ownCatalog||value.version!==CACHE_VERSION,error:typeof value.error==='string'?value.error.slice(0,320):''});
   restored.sourceStatus=restoreSourceStatus(value.sourceStatus,restored);return restored;
 }
@@ -523,7 +568,7 @@ function storedCache(cache){
   if(!cache)return null;
   // Never promote bundled metadata to a persisted successful network source.
   const source=key=>cache.sourceStatus?.[key]?.state==='bundled'?{}:Object.fromEntries(cache[key]);
-  return {version:CACHE_VERSION,legacy:source('legacy'),v2:source('v2'),legacyNames:source('legacyNames'),v2Names:source('v2Names'),
+  return {version:CACHE_VERSION,legacy:source('legacy'),v2:source('v2'),v2Meta:cache.v2Meta||null,legacyNames:source('legacyNames'),v2Names:source('v2Names'),
     ownIndex:cache.sourceStatus?.ownIndex?.state==='bundled'?null:savedProject(cache.ownIndex),ownCatalog:savedProject(cache.ownCatalog),ownState:cache.ownState,updated:cache.updated,partial:cache.partial,error:cache.error,sourceStatus:cache.sourceStatus};
 }
 function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node',defaultEnabled=false,seedCatalog=null}={}){
@@ -588,23 +633,24 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
   }
   async function text(url){return new TextDecoder().decode(await bounded(url,MAX_CATALOG,8000,'no-cache'))}
   async function json(url){const body=await text(url);try{return JSON.parse(body)}catch{throw fail('invalid-catalog')}}
-  async function source(url,parse){
+  async function source(url,parse,read){
     const raw=await json(url);let declared=0;
     if(parse===C.catalog){if(!obj(raw?.tracks))throw fail('invalid-catalog');declared=Object.keys(raw.tracks).length}
     else{if(!Array.isArray(raw?.sources)||raw.sources.some(src=>!obj(src)||has(src,'tracksStorages')&&!Array.isArray(src.tracksStorages)))throw fail('invalid-catalog');
       for(const src of raw.sources)for(const storage of src.tracksStorages||[]){if(!obj(storage)||has(storage,'trackIds')&&!Array.isArray(storage.trackIds)||has(storage,'tracks')&&!obj(storage.tracks))throw fail('invalid-catalog');declared+=(Array.isArray(storage.trackIds)?storage.trackIds.length:0)+(obj(storage.tracks)?Object.keys(storage.tracks).length:0)}}
-    const entries=externalRecords(parse(raw));if(declared&&!entries.size)throw fail('invalid-catalog');return entries;
+    const entries=externalRecords(parse(raw));if(declared&&!entries.size)throw fail('invalid-catalog');if(read)read(raw);return entries;
   }
   async function names(url){const map=C.markdownNames(await text(url));if(!map.size)throw fail('invalid-catalog');return map}
   async function projectSource(file,parse){const raw=await json(OWN+file);try{return {raw,parsed:parse(raw),updated:Date.now()}}catch{throw fail('invalid-catalog')}}
   async function load(force=false,allowStale=false){
     if(task)return allowStale&&cache?cache:task;
-    if(!force&&!seedPending&&cache&&Date.now()-cache.updated<(cache.partial?PARTIAL_TTL:TTL))return cache;
+    if(!force&&!seedPending&&cache&&cache.v2Meta&&Date.now()-cache.updated<(cache.partial?PARTIAL_TTL:TTL))return cache;
     if(!force&&Date.now()-attempted<RETRY)return cache||assemble({error:'Повторная попытка через минуту'});
     attempted=Date.now();seedPending=false;
     task=(async()=>{
+      let freshMeta=null;
       const [old,extended,oldNames,newNames,ownIndexResult,ownCatalogResult]=await Promise.allSettled([
-        source(LEGACY+'list.json',C.catalog),source(V2+'list_v2.json',C.v2Catalog),names(LEGACY+'README.md'),names(V2+'README.md'),projectSource('index.json',C.projectIndex),projectSource('catalog.json',C.projectCatalog)
+        source(LEGACY+'list.json',C.catalog),source(V2+'list_v2.json',C.v2Catalog,raw=>{freshMeta=C.v2Meta(raw)}),names(LEGACY+'README.md'),names(V2+'README.md'),projectSource('index.json',C.projectIndex),projectSource('catalog.json',C.projectCatalog)
       ]);
       const bundled=new Set();
       const choose=(key,result,oldValue,fallback=new Map())=>{
@@ -627,7 +673,7 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
         sourceSnapshot(values[i],cache?.sourceStatus?.[key],all[i].status==='rejected'?all[i].reason||fail('network'):null,checkedAt)]));
       const updated=[old,extended,ownIndexResult,ownCatalogResult].some(x=>x.status==='fulfilled')?checkedAt:cache?.updated||0;
       const error=bundled.size?'Сеть недоступна для части источников; используется встроенный индекс, аудио требует сети':ownState==='unavailable'?'Проверенная база недоступна; сторонние записи требуют явного разрешения':ownState==='cached'?'Проверенная база недоступна; используются сохранённые данные':ownState==='partial'?'Проверенная база обновлена частично':partial?'Некоторые источники индекса недоступны':'';
-      const next=assemble({legacy,v2,legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,sourceStatus});
+      const next=assemble({legacy,v2,v2Meta:freshMeta||cache?.v2Meta||null,legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,sourceStatus});
       // Metadata/status refresh is not automatically a playback revision.
       // Compare eligible IDs and their ordered candidates, including fallbacks.
       // Only a changed mapping invalidates the renderer's in-flight audio/blobs.
@@ -667,6 +713,13 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     if(!cat||cat.ownState==='unavailable')return {availabilityCode:'unavailable',availabilityText:'Нет доступных аудиозаписей; каталог недоступен'};
     return {availabilityCode:'empty',availabilityText:'Нет доступных аудиозаписей в каталоге'};
   }
+  // What the page needs to show restored tracks as Yandex's own: v2 display metadata plus
+  // the known original titles of playable tracks (used only where Yandex masked a title).
+  function pageMeta(cat,records){
+    const names={},durations={};for(const r of records)if(!r.synthetic){if(r.title)names[r.id]=r.title;if(r.durationMs)durations[r.id]=r.durationMs}
+    const m=cat?.v2Meta||{};
+    return {tracks:m.tracks||{},albums:m.albums||{},artistsInsertions:m.artistsInsertions||{},names,durations};
+  }
   async function summary(force=false){
     const cat=prefs.enabled||force?await load(force):cache;
     const records=[...effectiveEntries(cat).values()];
@@ -680,7 +733,7 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     for(const key of ['legacy','v2'])for(const id of cat?.[key]?.keys()||[])(cat.sourceStatus[key].state==='bundled'?bundledIDs:otherIDs).add(id);
     const seedCandidateCount=prefs.allowExternalSources?records.filter(r=>!approved?.has(r.id)&&bundledIDs.has(r.id)&&!otherIDs.has(r.id)).length:0;
     return {ok:true,enabled:prefs.enabled,...availability(cat,records),seedUsed,seedCandidateCount,seedGeneratedAt:seedUsed?seed?.generatedAt||0:0,count:records.length,named:records.filter(r=>r.title).length,restored:syntheticIds.length,updated:cat?.updated||0,error:cat?.error||'',
-      ids:prefs.enabled?records.map(r=>r.id):[],syntheticIds:prefs.enabled?syntheticIds:[],indexedCount:indexedIds.size,indexedNamed:indexedNamed.size,
+      ids:prefs.enabled?records.map(r=>r.id):[],syntheticIds:prefs.enabled?syntheticIds:[],meta:prefs.enabled?pageMeta(cat,records):null,indexedCount:indexedIds.size,indexedNamed:indexedNamed.size,
       externalAllowed:prefs.allowExternalSources,externalCount:(cat?.index||EXTRAS).size,externalPlayableCount:externalCandidateCount,externalCandidateCount,candidateCount:records.length,verifiedCount:approved?.size||0,
       sourceStatus:cat?.sourceStatus||idleSources(),lastAudio,networkMode,storageState,
       ownIndexCount:index?.count||0,ownAudioCount:approved?.size||0,ownMatchedCount:index?records.reduce((n,r)=>n+Number(index.ids.has(r.id)),0):0,

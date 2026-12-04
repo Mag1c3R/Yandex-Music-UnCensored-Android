@@ -50,16 +50,25 @@ function createDesktopChrome(api,location){
   async function dispatch(tabId,message){
     if(tabId!==localTab||!isMusicLocation(location))return {ok:false,error:'Неизвестное окно'};
     let request;
+    const text=v=>typeof v==='string'?v.slice(0,300):'';
     if(message?.kind==='open-restored')request={kind:'open-restored'};
     else if(['native-theme-status','native-wave-diagnostics'].includes(message?.type))request={type:message.type};
+    // The settings panel's «Восстановленные треки» screen: state, play one record, toggle/stop.
+    else if(message?.kind==='restored-state')request={kind:'restored-state'};
+    else if(message?.kind==='restored-control'&&['stop','toggle'].includes(message.action))request={kind:'restored-control',action:message.action};
+    else if(message?.kind==='restored-play'&&message.record&&typeof message.record==='object'){
+      const r=message.record;request={kind:'restored-play',record:{id:text(r.id),title:text(r.title),artists:text(r.artists),source:r.source==='external'?'external':'verified'}};
+    }
     else return {ok:false,error:'Неподдерживаемый запрос'};
     // Dispatch to private content listeners, never into the page or the main IPC.
-    // These listeners only implement synchronous responses in v0.4.8.
+    // A listener answers at once, or returns true and answers later (playback start).
     const sender={id,url:getURL('popup.html')};
     for(const fn of messageListeners){
-      let response,answered=false;
-      try{fn(request,sender,value=>{if(!answered){answered=true;response=value}})}catch{}
+      let response,answered=false,settle;const later=new Promise(resolve=>{settle=resolve});
+      let keep=false;
+      try{keep=fn(request,sender,value=>{if(!answered){answered=true;response=value;settle(value)}})===true}catch{}
       if(answered)return response;
+      if(keep)return Promise.race([later,new Promise(resolve=>setTimeout(()=>resolve({ok:false,error:'Компонент не ответил'}),30000))]);
     }
     return {ok:false,error:'Компонент ещё не готов'};
   }

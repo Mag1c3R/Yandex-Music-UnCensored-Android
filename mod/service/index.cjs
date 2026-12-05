@@ -12,7 +12,13 @@ const SOURCES=new Set([LEGACY+'list.json',V2+'list_v2.json',LEGACY+'README.md',V
 // Third source (Yandex-Music-UnCensored-Tracks): listed by the Data repo's extra.json in the list_v2 format.
 const MINE='https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Tracks/';
 const mine=url=>typeof url==='string'&&url.startsWith(MINE);
-function withExtra(v2,extra){return new Map([...extra,...[...v2].filter(([,r])=>!mine(r.url))])}
+// Our own source wins over FkCensorData for a track both have (keeping FkCensorData's title):
+// a file put there is usually a fix for a broken one elsewhere.
+function withExtra(v2,extra){
+  const out=new Map([...v2].filter(([,r])=>!mine(r.url)));
+  for(const [k,r] of extra){const old=out.get(k);out.set(k,old?{...old,url:r.url,durationMs:r.durationMs||old.durationMs}:r)}
+  return out;
+}
 const TTL=6*60*60*1000, PARTIAL_TTL=5*60*1000, RETRY=60000;
 const MAX_AUDIO=24*1024*1024, MAX_CATALOG=2*1024*1024, MAX_STORAGE=24*1024*1024, CACHE_VERSION=2;
 const DEFAULTS=Object.freeze({enabled:false,themeEnabled:true,stageMode:'cover',stageIntensity:65,stageParticles:false,allowExternalSources:false});
@@ -269,7 +275,7 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
       const extra=await extraTask,{meta:extraMeta,ids:extraIds}=extra?await extraMetaFor(extra,extraRaw):{meta:cache?.extraMeta||null,ids:cache?.extraIds||[]};
       const v2x=withExtra(v2,extra||new Map([...(cache?.v2||[])].filter(([,r])=>mine(r.url))));
       const next=assemble({legacy,v2:v2x,v2Meta:C.mergeMeta(freshMeta||cache?.v2Meta||null,extraMeta),legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,sourceStatus});
-      next.extraMeta=extraMeta;next.extraIds=extraIds;
+      next.extraMeta=extraMeta;next.extraIds=extraIds;next.v2Base=v2;
       // Metadata/status refresh is not automatically a playback revision.
       // Compare eligible IDs and their ordered candidates, including fallbacks.
       // Only a changed mapping invalidates the renderer's in-flight audio/blobs.
@@ -288,7 +294,8 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
   }
   function audioCandidates(cat,id){
     const own=cat?.entries.get(id)?.url;
-    const external=prefs.allowExternalSources?[cat?.v2.get(id)?.url,cat?.legacy.get(id)?.url,EXTRAS.get(id)?.url]:[];
+    // Our own source first (merged into v2), then FkCensorData's own file for the same track, then the rest.
+    const external=prefs.allowExternalSources?[cat?.v2.get(id)?.url,cat?.v2Base?.get(id)?.url,cat?.legacy.get(id)?.url,EXTRAS.get(id)?.url]:[];
     // A validated V2 storage alias is explicit in the manifest; no fuzzy title/artist match.
     return [...new Set([own,...external])].filter(url=>url&&C.audioUrl(url));
   }

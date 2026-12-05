@@ -219,11 +219,17 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
   // Titles, covers and album places of the third source's tracks: asked from Yandex only when its ID list changes.
   async function extraMetaFor(extra,extraRaw){
     const ids=[...extra.keys()].sort(),same=cache?.extraMeta&&JSON.stringify(cache.extraIds||[])===JSON.stringify(ids);
-    let meta=same?cache.extraMeta:ids.length?await C.yandexMeta(ids,async url=>{try{return JSON.parse(await text(url))}catch{throw fail('invalid-catalog')}}).catch(()=>null):null;
-    if(!same&&ids.length&&!Object.keys(meta?.tracks||{}).length)meta=null;
-    meta=C.mergeMeta(extraRaw?C.v2Meta(extraRaw):null,meta);
+    // extra.json normally carries the data already (the Data repo reads Yandex through its proxy);
+    // Yandex is asked only for the tracks it lacks, and only when the ID list changed.
+    const listed=extraRaw?C.v2Meta(extraRaw):null,missing=ids.filter(k=>!listed?.tracks?.[k]?.title);
+    let meta=same?cache.extraMeta:null,complete=true;
+    if(!same){
+      const fetched=missing.length?await C.yandexMeta(missing,async url=>{try{return JSON.parse(await text(url))}catch{throw fail('invalid-catalog')}}).catch(()=>null):null;
+      if(missing.length&&!Object.keys(fetched?.tracks||{}).length){complete=false;meta=listed&&Object.keys(listed.tracks).length?listed:null}
+      else meta=C.mergeMeta(listed,fetched);
+    }
     if(meta)for(const [k,r] of extra)if(meta.tracks[k]&&!meta.tracks[k].durationMs&&r.durationMs)meta.tracks[k]={...meta.tracks[k],durationMs:r.durationMs};
-    return {meta:meta||(cache?.extraMeta??null),ids:meta?ids:cache?.extraIds||[]};
+    return {meta:meta||(cache?.extraMeta??null),ids:meta&&complete?ids:cache?.extraIds||[]};
   }
   async function names(url){const map=C.markdownNames(await text(url));if(!map.size)throw fail('invalid-catalog');return map}
   async function projectSource(file,parse){const raw=await json(OWN+file);try{return {raw,parsed:parse(raw),updated:Date.now()}}catch{throw fail('invalid-catalog')}}

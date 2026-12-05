@@ -8,7 +8,11 @@ const EXTRAS=C.supplementalCatalog(require('./supplemental.js'));
 const LEGACY='https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/';
 const V2='https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/';
 const OWN='https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Data/refs/heads/main/';
-const SOURCES=new Set([LEGACY+'list.json',V2+'list_v2.json',LEGACY+'README.md',V2+'README.md',OWN+'index.json',OWN+'catalog.json']);
+const SOURCES=new Set([LEGACY+'list.json',V2+'list_v2.json',LEGACY+'README.md',V2+'README.md',OWN+'index.json',OWN+'catalog.json',OWN+'extra.json']);
+// Third source (Yandex-Music-UnCensored-Tracks): listed by the Data repo's extra.json in the list_v2 format.
+const MINE='https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Tracks/';
+const mine=url=>typeof url==='string'&&url.startsWith(MINE);
+function withExtra(v2,extra){return new Map([...extra,...[...v2].filter(([,r])=>!mine(r.url))])}
 const TTL=6*60*60*1000, PARTIAL_TTL=5*60*1000, RETRY=60000;
 const MAX_AUDIO=24*1024*1024, MAX_CATALOG=2*1024*1024, MAX_STORAGE=24*1024*1024, CACHE_VERSION=2;
 const DEFAULTS=Object.freeze({enabled:false,themeEnabled:true,stageMode:'cover',stageIntensity:65,stageParticles:false,allowExternalSources:false});
@@ -219,7 +223,9 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     if(!force&&Date.now()-attempted<RETRY)return cache||assemble({error:'Повторная попытка через минуту'});
     attempted=Date.now();seedPending=false;
     task=(async()=>{
-      let freshMeta=null;
+      let freshMeta=null,extraRaw=null;
+      // Optional: without it (an older Data repo, no network) the other sources work as before.
+      const extraTask=source(OWN+'extra.json',C.v2Catalog,raw=>{extraRaw=raw}).catch(()=>null);
       const [old,extended,oldNames,newNames,ownIndexResult,ownCatalogResult]=await Promise.allSettled([
         source(LEGACY+'list.json',C.catalog),source(V2+'list_v2.json',C.v2Catalog,raw=>{freshMeta=C.v2Meta(raw)}),names(LEGACY+'README.md'),names(V2+'README.md'),projectSource('index.json',C.projectIndex),projectSource('catalog.json',C.projectCatalog)
       ]);
@@ -244,7 +250,10 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
         sourceSnapshot(values[i],cache?.sourceStatus?.[key],all[i].status==='rejected'?all[i].reason||fail('network'):null,checkedAt)]));
       const updated=[old,extended,ownIndexResult,ownCatalogResult].some(x=>x.status==='fulfilled')?checkedAt:cache?.updated||0;
       const error=bundled.size?'Сеть недоступна для части источников; используется встроенный индекс, аудио требует сети':ownState==='unavailable'?'Проверенная база недоступна; сторонние записи требуют явного разрешения':ownState==='cached'?'Проверенная база недоступна; используются сохранённые данные':ownState==='partial'?'Проверенная база обновлена частично':partial?'Некоторые источники индекса недоступны':'';
-      const next=assemble({legacy,v2,v2Meta:freshMeta||cache?.v2Meta||null,legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,sourceStatus});
+      const extra=await extraTask,extraMeta=extraRaw?C.v2Meta(extraRaw):cache?.extraMeta||null;
+      const v2x=withExtra(v2,extra||new Map([...(cache?.v2||[])].filter(([,r])=>mine(r.url))));
+      const next=assemble({legacy,v2:v2x,v2Meta:C.mergeMeta(freshMeta||cache?.v2Meta||null,extraMeta),legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,sourceStatus});
+      next.extraMeta=extraMeta;
       // Metadata/status refresh is not automatically a playback revision.
       // Compare eligible IDs and their ordered candidates, including fallbacks.
       // Only a changed mapping invalidates the renderer's in-flight audio/blobs.
@@ -320,6 +329,17 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     lastAudio={state,code,origin,checkedAt:Date.now()};
     return {ok:false,code,error:explain(code)};
   }
+  // The native Android client streams the audio itself (progressively, no whole-file deadline):
+  // it needs only the checked source URLs, with the same consent and catalogue rules as audio().
+  async function sources(id){
+    if(!prefs.enabled)return reportAudio('failed','disabled');
+    const cat=await load(false,true);
+    if(!prefs.enabled)return reportAudio('failed','disabled');
+    if(!cat)return reportAudio('failed','catalog-loading');
+    const urls=audioCandidates(cat,id);
+    if(!urls.length)return reportAudio('failed',!prefs.allowExternalSources&&cat?.index.has(id)?'external-disabled':'not-listed');
+    return {ok:true,urls};
+  }
   async function audio(id){
     if(!prefs.enabled)return reportAudio('failed','disabled');
     const deadline=performance.now()+6500,gen=generation;
@@ -367,6 +387,7 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
       if(msg.type==='toggle'&&fields('type','enabled')&&typeof msg.enabled==='boolean'){await set({enabled:msg.enabled});return await summary()}
       if(msg.type==='search'&&fields('type','query')&&typeof msg.query==='string'&&msg.query.length<=320)return await search(msg.query);
       if(msg.type==='audio'&&fields('type','id')&&validID(msg.id))return await audio(msg.id);
+      if(msg.type==='sources'&&fields('type','id')&&validID(msg.id))return await sources(msg.id);
       return bad;
     }catch(error){const code=codeOf(error);return {ok:false,code,error:explain(code)}}
   }

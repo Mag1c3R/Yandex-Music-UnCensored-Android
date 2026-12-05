@@ -9,7 +9,7 @@
   const waiting=new Map(), pendingAudio=new Map(), blobs=new Map(), retiredUrls=new Set(), inspected=new WeakSet(), patched=new WeakSet();
   const LIFE=15*60*1000, MAX_BLOBS=4, HARD_BLOBS=8, BLOB_GRACE=4000;
   function post(type,data={}){window.postMessage({channel,side:'page',type,...data},origin)}
-  function reset(){stopFallback();primary.clear();generation++;for(const x of waiting.values()){clearTimeout(x.timer);x.finish(null)}waiting.clear();pendingAudio.clear();
+  function reset(){stopFallback();primary.clear();generation++;for(const id of [...encrypted.keys()])dropEncrypted(id);for(const x of waiting.values()){clearTimeout(x.timer);x.finish(null)}waiting.clear();pendingAudio.clear();
     for(const [id,x] of blobs){
       // A native media element may already be decoding a blob. Keep only that
       // URL alive for the current playback, never cache it by ID again.
@@ -59,15 +59,62 @@
     const job=new Promise(finish=>{const timer=setTimeout(()=>{waiting.delete(token);finish(null)},7500);waiting.set(token,{finish,timer,id,gen});post('audio',{id,token})});
     pendingAudio.set(id,job);job.finally(()=>{if(pendingAudio.get(id)===job)pendingAudio.delete(id)});return job;
   }
+  // «Скачать» (desktop): its downloader asks get-file-info for «encraw» only and, unlike the
+  // player, never passes fromPromoLanding. It keeps the AES-CTR key and fetches the file in
+  // byte ranges, so the base audio is encrypted here and those ranges are served from memory.
+  const encrypted=new Map(), ENC_LIFE=10*60*1000, MAX_ENC=3;
+  function forDownload(p){return !!p&&typeof p==='object'&&!Object.prototype.hasOwnProperty.call(p,'fromPromoLanding')&&Array.isArray(p.transports)&&p.transports.includes('encraw')}
+  function dropEncrypted(id){const e=encrypted.get(id);if(!e)return;encrypted.delete(id);try{URL.revokeObjectURL(e.url)}catch{}}
+  function pruneEncrypted(){
+    for(const [id,e] of encrypted)if(Date.now()-e.time>ENC_LIFE)dropEncrypted(id);
+    while(encrypted.size>MAX_ENC)dropEncrypted(encrypted.keys().next().value)
+  }
+  function encryptedByUrl(url){for(const e of encrypted.values())if(e.url===url)return e;return null}
+  async function encryptedCopy(id,plainUrl){
+    pruneEncrypted();const old=encrypted.get(id);if(old){old.time=Date.now();return old}
+    const subtle=globalThis.crypto?.subtle;if(!subtle||typeof fetch!=='function')return null;
+    const plain=await (await fetch(plainUrl)).arrayBuffer();
+    if(!C.audioType(new Uint8Array(plain,0,Math.min(4,plain.byteLength))))return null;
+    const raw=globalThis.crypto.getRandomValues(new Uint8Array(16));
+    const cryptoKey=await subtle.importKey('raw',raw,{name:'AES-CTR'},false,['encrypt']);
+    // The app decrypts its downloads with counter 0 and a 128-bit counter length.
+    const data=await subtle.encrypt({name:'AES-CTR',counter:new Uint8Array(16),length:128},cryptoKey,plain);
+    const e={id,data,key:[...raw].map(b=>b.toString(16).padStart(2,'0')).join(''),url:URL.createObjectURL(new Blob([data],{type:'application/octet-stream'})),time:Date.now()};
+    encrypted.set(id,e);pruneEncrypted();return e
+  }
+  async function downloadInfo(o,key){
+    // Without the base's audio the download fails as before, rather than saving Yandex's (possibly censored) version.
+    const revision=generation,url=await replacement(key);
+    if(revision!==generation||!enabled||!nativeId(key)||!url)throw Error('YMUC: base audio unavailable');
+    const e=await encryptedCopy(key,url);if(!e||revision!==generation)throw Error('YMUC: base audio unavailable');
+    const result=C.replaceForDownload(o,key,e.url,e.key);if(result===o)throw Error('YMUC: base audio unavailable');
+    return result
+  }
+  function patchRanges(proto){
+    const nativeRange=proto.getByteRange;if(typeof nativeRange!=='function')return;
+    try{proto.getByteRange=async function(...args){
+      const p=args[0],e=p&&typeof p.srcUrl==='string'&&p.srcUrl.startsWith('blob:')?encryptedByUrl(p.srcUrl):null;
+      if(!e)return Reflect.apply(nativeRange,this,args);
+      e.time=Date.now();
+      const total=e.data.byteLength,start=Math.max(0,Math.floor(Number(p.start))||0);
+      const wanted=Number(p.end),end=Math.min(total-1,Number.isFinite(wanted)&&wanted>=start?Math.floor(wanted):total-1);
+      if(start>=total)throw Error('YMUC: range not satisfiable');
+      const data=e.data.slice(start,end+1);
+      if(end>=total-1)setTimeout(()=>{if(encrypted.get(e.id)===e&&Date.now()-e.time>=55_000)dropEncrypted(e.id)},60_000);
+      return {data,contentLength:data.byteLength,contentRange:'bytes '+start+'-'+end+'/'+total}
+    }}catch{}
+  }
   function patch(proto){
     if(!proto||patched.has(proto)||typeof proto.getFileInfo!=='function')return;
     const native=proto.getFileInfo, originalBatch=proto.getFileInfoBatch;
     const single=async function(...args){
       const o=await Reflect.apply(native,this,args);const key=C.id(args[0]?.trackId);const f=C.infoField(o);
+      if(enabled&&nativeId(key)&&forDownload(args[0]))return downloadInfo(o,key);
       if(!enabled||!nativeId(key)||!f||!C.isPlayable(o[f],key))return o;
       try{const revision=generation,url=await replacement(key);if(revision!==generation||!enabled||!nativeId(key)||!url)return o;const result=C.replaceSingle(o,key,url);if(result!==o)rememberPrimary(key,url,'single');return result}catch{return o}
     };
     try{proto.getFileInfo=single;if(proto.getFileInfo!==single)return;patched.add(proto);hooked++}catch{return}
+    patchRanges(proto);
     if(typeof originalBatch==='function'){
       try{proto.getFileInfoBatch=async function(...args){
         const o=await Reflect.apply(originalBatch,this,args);const f=C.batchField(o);

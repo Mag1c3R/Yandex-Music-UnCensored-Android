@@ -38,6 +38,38 @@ final class ServiceHost {
 
     private static final String TAG = "YMUC";
     private static final String ORIGIN = "https://appassets.androidplatform.net";
+    private static final java.util.regex.Pattern YANDEX = java.util.regex.Pattern.compile(
+            "^https://api\\.music\\.yandex\\.net/(?:tracks\\?track-ids=[0-9]{1,20}(?:,[0-9]{1,20}){0,99}|albums/[0-9]{1,20}/with-tracks)$");
+
+    /**
+     * Yandex refuses its API to pages from other origins (403), so the service page's requests for
+     * the third source's titles and album places are made here, natively, without that Origin.
+     * Only the fixed unauthenticated GETs the service may make (see core.js yandexUrl).
+     */
+    private static WebResourceResponse yandex(String url) {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(8000); c.setReadTimeout(8000); c.setInstanceFollowRedirects(false); c.setUseCaches(false);
+            c.setRequestProperty("Accept", "application/json");
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400) return json(502, new byte[0]);
+            java.io.InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+            byte[] body = new byte[0];
+            if (in != null) try (java.io.InputStream s = in) { java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(); byte[] b = new byte[16384]; int n; while ((n = s.read(b)) > 0) out.write(b, 0, n); body = out.toByteArray(); }
+            return json(code, body);
+        } catch (Exception e) {
+            return json(502, new byte[0]);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static WebResourceResponse json(int code, byte[] body) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", ORIGIN);
+        return new WebResourceResponse("application/json", "utf-8", code, code >= 200 && code < 300 ? "OK" : "Error", headers, new java.io.ByteArrayInputStream(body));
+    }
     private final Handler main = new Handler(Looper.getMainLooper());
     private final WebView view;
     private final File dir;
@@ -67,6 +99,8 @@ final class ServiceHost {
         view.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                String url = r.getUrl().toString();
+                if ("GET".equals(r.getMethod()) && YANDEX.matcher(url).matches()) return yandex(url);
                 return loader.shouldInterceptRequest(r.getUrl());
             }
             @Override

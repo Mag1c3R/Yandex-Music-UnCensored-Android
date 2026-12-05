@@ -36,8 +36,10 @@ const defs={
   const ROOT=/^\/(?:Hazzz895\/FckCensorData|fcensor-data\/FkCensorData(?:_0[1-9]|_[1-9][0-9])?)\//;
   const AUDIO=/^\/(?:Hazzz895\/FckCensorData|fcensor-data\/FkCensorData_(?:0[1-9]|[1-9][0-9]))\/(?:refs\/heads\/)?main\/tracks\/\d{1,20}$/;
   const EXTRA_AUDIO=/^\/(?:seuyh\/FckCensorDataAdditional|kotzillac\/FckCensorData|d1343243423234\/FckCensorData|S4YN3X\/FkCensorData|artikl95-source\/FckCensorData)\/(?:refs\/heads\/)?main\/tracks\/\d{1,20}$/;
+  // Third source: Mag1c3R/Yandex-Music-UnCensored-Tracks, tracks/<ID>.mp3 (listed by the Data repo's extra.json).
+  const MINE=/^\/Mag1c3R\/Yandex-Music-UnCensored-Tracks\/(?:refs\/heads\/)?main\/tracks\/\d{1,20}\.mp3$/;
   const PROJECT_BASE='https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Data/refs/heads/main/';
-  const PROJECT_FILES=/^(?:index\.json|catalog\.json|tracks\/[0-9]{1,20}(?:\.mp3)?)$/;
+  const PROJECT_FILES=/^(?:index\.json|catalog\.json|extra\.json|tracks\/[0-9]{1,20}(?:\.mp3)?)$/;
   const PROJECT_AUDIO=/^tracks\/[0-9]{1,20}(?:\.mp3)?$/;
   const synthetic=id=>/^6000000\d{8}$/.test(String(id));
   // JSON numbers outside the safe integer range may have been rounded; preserve only exact strings/safe integers.
@@ -46,8 +48,8 @@ const defs={
     // The own repository must use a literal, canonical URL, not a normalized alias.
     try{return typeof value==='string'&&value.startsWith(PROJECT_BASE)&&new URL(value).href===value&&pattern.test(value.slice(PROJECT_BASE.length))}catch{return false}
   }
-  function allowedUrl(value){try{if(projectUrl(value))return value;const u=new URL(value);return u.protocol==='https:'&&HOSTS.has(u.hostname)&&!u.username&&!u.password&&!u.port&&(ROOT.test(u.pathname)||EXTRA_AUDIO.test(u.pathname))?u.href:null}catch{return null}}
-  function legacyAudioUrl(value){try{const u=allowedUrl(value);if(!u)return false;const p=new URL(u);return (AUDIO.test(p.pathname)||EXTRA_AUDIO.test(p.pathname))&&!p.search&&!p.hash}catch{return false}}
+  function allowedUrl(value){try{if(projectUrl(value))return value;const u=new URL(value);return u.protocol==='https:'&&HOSTS.has(u.hostname)&&!u.username&&!u.password&&!u.port&&(ROOT.test(u.pathname)||EXTRA_AUDIO.test(u.pathname)||MINE.test(u.pathname))?u.href:null}catch{return null}}
+  function legacyAudioUrl(value){try{const u=allowedUrl(value);if(!u)return false;const p=new URL(u);return (AUDIO.test(p.pathname)||EXTRA_AUDIO.test(p.pathname)||MINE.test(p.pathname))&&!p.search&&!p.hash}catch{return false}}
   function audioUrl(value){return projectUrl(value,PROJECT_AUDIO)||legacyAudioUrl(value)}
   function catalog(value){const map=new Map();const tracks=value?.tracks;if(!tracks||typeof tracks!=='object'||Array.isArray(tracks))return map;for(const [k,v] of Object.entries(tracks)){const key=id(k),url=allowedUrl(typeof v==='string'?v:v?.url);if(key&&url&&legacyAudioUrl(url)&&map.size<30000)map.set(key,url)}return map}
   function cleanText(v){return typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]+/g,' ').replace(/\s+/g,' ').trim().slice(0,320):''}
@@ -196,6 +198,70 @@ const defs={
     }
     return {tracks,albums,artistsInsertions};
   }
+  // Adds the third source's display metadata to FkCensorData's: titles and covers it lacks, and its
+  // tracks put back into albums at their places (FkCensorData's own album lists stay as they are).
+  function mergeMeta(base,extra){
+    if(!extra)return base;if(!base)return extra;
+    const tracks={...extra.tracks,...base.tracks},albums={...base.albums},artistsInsertions={...base.artistsInsertions};
+    for(const [k,al] of Object.entries(extra.albums||{})){
+      const own=albums[k];
+      if(!own?.volumes||!al.volumes){albums[k]={...al,...own};continue}
+      const vols=own.volumes.map(v=>v.slice()),have=new Set(vols.flat());
+      al.volumes.forEach((v,vi)=>v.forEach((x,i)=>{
+        if(have.has(x))return;
+        const target=vols[Math.min(vi,vols.length-1)],prev=v.slice(0,i).reverse().find(y=>target.includes(y));
+        target.splice(prev?target.indexOf(prev)+1:0,0,x);have.add(x);
+      }));
+      albums[k]={...al,...own,volumes:vols};
+    }
+    for(const [k,ins] of Object.entries(extra.artistsInsertions||{}))if(!artistsInsertions[k])artistsInsertions[k]=ins;
+    return {tracks,albums,artistsInsertions};
+  }
+  // Third source's display data, asked from Yandex on the listener's side (Yandex answers foreign
+  // servers with 451, so the Data repo lists only IDs). Unauthenticated GETs to a fixed set of paths.
+  const YANDEX='https://api.music.yandex.net/';
+  const YANDEX_PATH=/^(?:tracks\?track-ids=[0-9]{1,20}(?:,[0-9]{1,20}){0,99}|albums\/[0-9]{1,20}\/with-tracks)$/;
+  function yandexUrl(value){return typeof value==='string'&&value.startsWith(YANDEX)&&YANDEX_PATH.test(value.slice(YANDEX.length))}
+  // Yandex moved covers to music-avatars.music.yandex.net; avatars.yandex.net serves the same paths.
+  const ymCover=uri=>{const u=typeof uri==='string'?uri.replace(/^music-avatars\.music\.yandex\.net\//,'avatars.yandex.net/'):'';return COVER.test(u)?u:undefined};
+  const ymArtists=list=>(Array.isArray(list)?list:[]).filter(a=>id(a?.id)&&a?.name).map(a=>({id:id(a.id),name:a.name}));
+  // get(url) resolves to Yandex's parsed JSON body; any failure of one request only drops what it was for.
+  async function yandexMeta(ids,get){
+    ids=[...new Set(ids.map(id).filter(Boolean))].slice(0,500);
+    const ask=async path=>{const url=YANDEX+path;if(!yandexUrl(url))return null;try{return (await get(url))?.result??null}catch{return null}};
+    // A batch fails as a whole when one ID is unknown, so fall back to one request per ID.
+    const byId=new Map();
+    for(let i=0;i<ids.length;i+=100){
+      const part=ids.slice(i,i+100),list=await ask('tracks?track-ids='+part.join(','));
+      if(Array.isArray(list))list.forEach(t=>id(t?.id)&&byId.set(id(t.id),t));
+      else for(const k of part){const [t]=(await ask('tracks?track-ids='+k))||[];if(t)byId.set(k,t)}
+    }
+    const tracks={},albums={},full=new Map();
+    const album=async k=>{if(!full.has(k))full.set(k,await ask(`albums/${k}/with-tracks`));return full.get(k)};
+    for(const k of ids.slice().sort((a,b)=>BigInt(a)<BigInt(b)?-1:1)){
+      const t=byId.get(k);if(!t?.title)continue;
+      tracks[k]={title:t.version?`${t.title} (${t.version})`:t.title,artists:ymArtists(t.artists),durationMs:t.durationMs,coverUri:ymCover(t.coverUri)};
+      // A track hidden in Yandex has often lost its album; its neighbours by ID come from the same upload.
+      let albumId=id(t.albums?.[0]?.id);
+      const mine=new Set(ymArtists(t.artists).map(a=>a.id));
+      for(let d=1;!albumId&&d<=4;d++)for(const n of [BigInt(k)-BigInt(d),BigInt(k)+BigInt(d)]){
+        const [x]=(await ask('tracks?track-ids='+n))||[];
+        if(x&&ymArtists(x.artists).some(a=>mine.has(a.id))&&id(x.albums?.[0]?.id)){albumId=id(x.albums[0].id);break}
+      }
+      const al=albumId&&await album(albumId);if(!Array.isArray(al?.volumes))continue;
+      if(!albums[albumId])albums[albumId]={title:al.title,artists:ymArtists(al.artists),coverUri:ymCover(al.coverUri),volumes:al.volumes.map(v=>(Array.isArray(v)?v:[]).map(x=>id(x?.id)).filter(Boolean))};
+      const vols=albums[albumId].volumes;
+      // Put it back by ID order: Yandex numbers an album's tracks in release order.
+      if(!vols.flat().includes(k)){
+        let vi=0,at=-1;
+        for(const [i,v] of vols.entries()){const j=v.findIndex(x=>BigInt(x)>BigInt(k));if(j>=0){vi=i;at=j;break}vi=i;at=v.length}
+        if(vols.length)vols[vi].splice(at,0,k);
+      }
+      tracks[k].coverUri||=albums[albumId].coverUri;
+    }
+    for(const al of Object.values(albums))al.volumes=al.volumes.map(v=>v.map(x=>({id:x})));
+    return v2Meta({sources:[{tracks,albums}]});
+  }
   function decodedText(v){return cleanText(v.replace(/\\([\\[\]()*_|`])/g,'$1').replace(/&(?:amp|lt|gt|quot|apos|#39);/g,x=>({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'",'&#39;':"'"})[x]))}
   function markdownNames(body){
     const map=new Map();if(typeof body!=='string')return map;
@@ -242,7 +308,7 @@ const defs={
   function replacement(old,key,url){return {trackId:old.trackId??String(key),realId:old.realId??String(key),codec:'mp3',bitrate:320,transport:'raw',quality:old.quality||'hq',gain:false,urls:[url],url}}
   function replaceSingle(o,key,url){const k=infoField(o);return k&&id(key)&&typeof url==='string'&&url.startsWith('blob:')&&isPlayable(o[k],key)?{...o,[k]:replacement(o[k],key,url)}:o}
   function replaceBatch(o,map){const k=batchField(o);if(!k)return o;let changed=false;const result=o[k].map(entry=>{const key=id(entry?.trackId),url=map.get(key);if(!url||!String(url).startsWith('blob:')||!isPlayable(entry,key))return entry;changed=true;return replacement(entry,key,url)});return changed?{...o,[k]:result}:o}
-  return Object.freeze({id,synthetic,allowedUrl,audioUrl,catalog,projectIndex,projectCatalog,supplementalCatalog,v2Catalog,v2Meta,markdownNames,mergeCatalog,searchIndex,audioType,infoField,batchField,isPlayable,replaceSingle,replaceBatch});
+  return Object.freeze({id,synthetic,allowedUrl,audioUrl,catalog,projectIndex,projectCatalog,supplementalCatalog,v2Catalog,v2Meta,markdownNames,mergeMeta,yandexUrl,yandexMeta,mergeCatalog,searchIndex,audioType,infoField,batchField,isPlayable,replaceSingle,replaceBatch});
 });
 
 },
@@ -437,7 +503,11 @@ const EXTRAS=C.supplementalCatalog(require('./supplemental.js'));
 const LEGACY='https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/';
 const V2='https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/';
 const OWN='https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Data/refs/heads/main/';
-const SOURCES=new Set([LEGACY+'list.json',V2+'list_v2.json',LEGACY+'README.md',V2+'README.md',OWN+'index.json',OWN+'catalog.json']);
+const SOURCES=new Set([LEGACY+'list.json',V2+'list_v2.json',LEGACY+'README.md',V2+'README.md',OWN+'index.json',OWN+'catalog.json',OWN+'extra.json']);
+// Third source (Yandex-Music-UnCensored-Tracks): listed by the Data repo's extra.json in the list_v2 format.
+const MINE='https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Tracks/';
+const mine=url=>typeof url==='string'&&url.startsWith(MINE);
+function withExtra(v2,extra){return new Map([...extra,...[...v2].filter(([,r])=>!mine(r.url))])}
 const TTL=6*60*60*1000, PARTIAL_TTL=5*60*1000, RETRY=60000;
 const MAX_AUDIO=24*1024*1024, MAX_CATALOG=2*1024*1024, MAX_STORAGE=24*1024*1024, CACHE_VERSION=2;
 const DEFAULTS=Object.freeze({enabled:false,themeEnabled:true,stageMode:'cover',stageIntensity:65,stageParticles:false,allowExternalSources:false});
@@ -493,7 +563,7 @@ function electronTransport(electron){
     if(typeof session?.fetch!=='function'||session.isPersistent?.()===true)throw fail('transport');
   }catch{return {networkMode:'electron',fetchImpl:async()=>{throw fail('transport')}}}
   return {networkMode:'electron',fetchImpl:async(url,{signal,cache}={})=>{
-    if(!(SOURCES.has(url)||C.audioUrl(url))||C.allowedUrl(url)!==url)throw fail('invalid-request');
+    if(!C.yandexUrl(url)&&(!(SOURCES.has(url)||C.audioUrl(url))||C.allowedUrl(url)!==url))throw fail('invalid-request');
     if(signal?.aborted)throw fail('timeout');
     let response;
     const cancel=()=>{try{void Promise.resolve(response?.body?.cancel()).catch(()=>{})}catch{}};
@@ -562,13 +632,14 @@ function restoreCache(value){
   const ownState=ownIndex||ownCatalog?'cached':'unavailable';
   const restored=assemble({legacy:restoreExternal(value.legacy),v2:restoreExternal(value.v2),v2Meta:obj(value.v2Meta)?C.v2Meta({sources:[value.v2Meta]}):null,legacyNames:restoreNames(value.legacyNames),v2Names:restoreNames(value.v2Names),ownIndex,ownCatalog,ownState,
     updated:stamp(value.updated),partial:value.partial===true||!ownIndex||!ownCatalog||value.version!==CACHE_VERSION,error:typeof value.error==='string'?value.error.slice(0,320):''});
+  if(obj(value.extraMeta)&&Array.isArray(value.extraIds)){restored.extraMeta=C.v2Meta({sources:[value.extraMeta]});restored.extraIds=value.extraIds.map(C.id).filter(Boolean).slice(0,500)}
   restored.sourceStatus=restoreSourceStatus(value.sourceStatus,restored);return restored;
 }
 function storedCache(cache){
   if(!cache)return null;
   // Never promote bundled metadata to a persisted successful network source.
   const source=key=>cache.sourceStatus?.[key]?.state==='bundled'?{}:Object.fromEntries(cache[key]);
-  return {version:CACHE_VERSION,legacy:source('legacy'),v2:source('v2'),v2Meta:cache.v2Meta||null,legacyNames:source('legacyNames'),v2Names:source('v2Names'),
+  return {version:CACHE_VERSION,legacy:source('legacy'),v2:source('v2'),v2Meta:cache.v2Meta||null,extraMeta:cache.extraMeta||null,extraIds:cache.extraIds||[],legacyNames:source('legacyNames'),v2Names:source('v2Names'),
     ownIndex:cache.sourceStatus?.ownIndex?.state==='bundled'?null:savedProject(cache.ownIndex),ownCatalog:savedProject(cache.ownCatalog),ownState:cache.ownState,updated:cache.updated,partial:cache.partial,error:cache.error,sourceStatus:cache.sourceStatus};
 }
 function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node',defaultEnabled=false,seedCatalog=null}={}){
@@ -610,7 +681,7 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     await save();
   }
   async function bounded(url,limit,timeout,cacheMode='default'){
-    if(!(SOURCES.has(url)||C.audioUrl(url))||C.allowedUrl(url)!==url)throw fail('invalid-request');
+    if(!C.yandexUrl(url)&&(!(SOURCES.has(url)||C.audioUrl(url))||C.allowedUrl(url)!==url))throw fail('invalid-request');
     const ctrl=new AbortController();let timer;
     const expiry=new Promise((_,reject)=>{timer=setTimeout(()=>{ctrl.abort();reject(fail('timeout'))},timeout)});
     const work=(async()=>{
@@ -640,6 +711,15 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
       for(const src of raw.sources)for(const storage of src.tracksStorages||[]){if(!obj(storage)||has(storage,'trackIds')&&!Array.isArray(storage.trackIds)||has(storage,'tracks')&&!obj(storage.tracks))throw fail('invalid-catalog');declared+=(Array.isArray(storage.trackIds)?storage.trackIds.length:0)+(obj(storage.tracks)?Object.keys(storage.tracks).length:0)}}
     const entries=externalRecords(parse(raw));if(declared&&!entries.size)throw fail('invalid-catalog');if(read)read(raw);return entries;
   }
+  // Titles, covers and album places of the third source's tracks: asked from Yandex only when its ID list changes.
+  async function extraMetaFor(extra,extraRaw){
+    const ids=[...extra.keys()].sort(),same=cache?.extraMeta&&JSON.stringify(cache.extraIds||[])===JSON.stringify(ids);
+    let meta=same?cache.extraMeta:ids.length?await C.yandexMeta(ids,async url=>{try{return JSON.parse(await text(url))}catch{throw fail('invalid-catalog')}}).catch(()=>null):null;
+    if(!same&&ids.length&&!Object.keys(meta?.tracks||{}).length)meta=null;
+    meta=C.mergeMeta(extraRaw?C.v2Meta(extraRaw):null,meta);
+    if(meta)for(const [k,r] of extra)if(meta.tracks[k]&&!meta.tracks[k].durationMs&&r.durationMs)meta.tracks[k]={...meta.tracks[k],durationMs:r.durationMs};
+    return {meta:meta||(cache?.extraMeta??null),ids:meta?ids:cache?.extraIds||[]};
+  }
   async function names(url){const map=C.markdownNames(await text(url));if(!map.size)throw fail('invalid-catalog');return map}
   async function projectSource(file,parse){const raw=await json(OWN+file);try{return {raw,parsed:parse(raw),updated:Date.now()}}catch{throw fail('invalid-catalog')}}
   async function load(force=false,allowStale=false){
@@ -648,7 +728,9 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     if(!force&&Date.now()-attempted<RETRY)return cache||assemble({error:'Повторная попытка через минуту'});
     attempted=Date.now();seedPending=false;
     task=(async()=>{
-      let freshMeta=null;
+      let freshMeta=null,extraRaw=null;
+      // Optional: without it (an older Data repo, no network) the other sources work as before.
+      const extraTask=source(OWN+'extra.json',C.v2Catalog,raw=>{extraRaw=raw}).catch(()=>null);
       const [old,extended,oldNames,newNames,ownIndexResult,ownCatalogResult]=await Promise.allSettled([
         source(LEGACY+'list.json',C.catalog),source(V2+'list_v2.json',C.v2Catalog,raw=>{freshMeta=C.v2Meta(raw)}),names(LEGACY+'README.md'),names(V2+'README.md'),projectSource('index.json',C.projectIndex),projectSource('catalog.json',C.projectCatalog)
       ]);
@@ -673,7 +755,10 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
         sourceSnapshot(values[i],cache?.sourceStatus?.[key],all[i].status==='rejected'?all[i].reason||fail('network'):null,checkedAt)]));
       const updated=[old,extended,ownIndexResult,ownCatalogResult].some(x=>x.status==='fulfilled')?checkedAt:cache?.updated||0;
       const error=bundled.size?'Сеть недоступна для части источников; используется встроенный индекс, аудио требует сети':ownState==='unavailable'?'Проверенная база недоступна; сторонние записи требуют явного разрешения':ownState==='cached'?'Проверенная база недоступна; используются сохранённые данные':ownState==='partial'?'Проверенная база обновлена частично':partial?'Некоторые источники индекса недоступны':'';
-      const next=assemble({legacy,v2,v2Meta:freshMeta||cache?.v2Meta||null,legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,sourceStatus});
+      const extra=await extraTask,{meta:extraMeta,ids:extraIds}=extra?await extraMetaFor(extra,extraRaw):{meta:cache?.extraMeta||null,ids:cache?.extraIds||[]};
+      const v2x=withExtra(v2,extra||new Map([...(cache?.v2||[])].filter(([,r])=>mine(r.url))));
+      const next=assemble({legacy,v2:v2x,v2Meta:C.mergeMeta(freshMeta||cache?.v2Meta||null,extraMeta),legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,sourceStatus});
+      next.extraMeta=extraMeta;next.extraIds=extraIds;
       // Metadata/status refresh is not automatically a playback revision.
       // Compare eligible IDs and their ordered candidates, including fallbacks.
       // Only a changed mapping invalidates the renderer's in-flight audio/blobs.
@@ -749,6 +834,17 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     lastAudio={state,code,origin,checkedAt:Date.now()};
     return {ok:false,code,error:explain(code)};
   }
+  // The native Android client streams the audio itself (progressively, no whole-file deadline):
+  // it needs only the checked source URLs, with the same consent and catalogue rules as audio().
+  async function sources(id){
+    if(!prefs.enabled)return reportAudio('failed','disabled');
+    const cat=await load(false,true);
+    if(!prefs.enabled)return reportAudio('failed','disabled');
+    if(!cat)return reportAudio('failed','catalog-loading');
+    const urls=audioCandidates(cat,id);
+    if(!urls.length)return reportAudio('failed',!prefs.allowExternalSources&&cat?.index.has(id)?'external-disabled':'not-listed');
+    return {ok:true,urls};
+  }
   async function audio(id){
     if(!prefs.enabled)return reportAudio('failed','disabled');
     const deadline=performance.now()+6500,gen=generation;
@@ -796,6 +892,7 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
       if(msg.type==='toggle'&&fields('type','enabled')&&typeof msg.enabled==='boolean'){await set({enabled:msg.enabled});return await summary()}
       if(msg.type==='search'&&fields('type','query')&&typeof msg.query==='string'&&msg.query.length<=320)return await search(msg.query);
       if(msg.type==='audio'&&fields('type','id')&&validID(msg.id))return await audio(msg.id);
+      if(msg.type==='sources'&&fields('type','id')&&validID(msg.id))return await sources(msg.id);
       return bad;
     }catch(error){const code=codeOf(error);return {ok:false,code,error:explain(code)}}
   }

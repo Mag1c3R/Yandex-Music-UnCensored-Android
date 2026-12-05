@@ -68,7 +68,7 @@ function electronTransport(electron){
     if(typeof session?.fetch!=='function'||session.isPersistent?.()===true)throw fail('transport');
   }catch{return {networkMode:'electron',fetchImpl:async()=>{throw fail('transport')}}}
   return {networkMode:'electron',fetchImpl:async(url,{signal,cache}={})=>{
-    if(!(SOURCES.has(url)||C.audioUrl(url))||C.allowedUrl(url)!==url)throw fail('invalid-request');
+    if(!C.yandexUrl(url)&&(!(SOURCES.has(url)||C.audioUrl(url))||C.allowedUrl(url)!==url))throw fail('invalid-request');
     if(signal?.aborted)throw fail('timeout');
     let response;
     const cancel=()=>{try{void Promise.resolve(response?.body?.cancel()).catch(()=>{})}catch{}};
@@ -137,13 +137,14 @@ function restoreCache(value){
   const ownState=ownIndex||ownCatalog?'cached':'unavailable';
   const restored=assemble({legacy:restoreExternal(value.legacy),v2:restoreExternal(value.v2),v2Meta:obj(value.v2Meta)?C.v2Meta({sources:[value.v2Meta]}):null,legacyNames:restoreNames(value.legacyNames),v2Names:restoreNames(value.v2Names),ownIndex,ownCatalog,ownState,
     updated:stamp(value.updated),partial:value.partial===true||!ownIndex||!ownCatalog||value.version!==CACHE_VERSION,error:typeof value.error==='string'?value.error.slice(0,320):''});
+  if(obj(value.extraMeta)&&Array.isArray(value.extraIds)){restored.extraMeta=C.v2Meta({sources:[value.extraMeta]});restored.extraIds=value.extraIds.map(C.id).filter(Boolean).slice(0,500)}
   restored.sourceStatus=restoreSourceStatus(value.sourceStatus,restored);return restored;
 }
 function storedCache(cache){
   if(!cache)return null;
   // Never promote bundled metadata to a persisted successful network source.
   const source=key=>cache.sourceStatus?.[key]?.state==='bundled'?{}:Object.fromEntries(cache[key]);
-  return {version:CACHE_VERSION,legacy:source('legacy'),v2:source('v2'),v2Meta:cache.v2Meta||null,legacyNames:source('legacyNames'),v2Names:source('v2Names'),
+  return {version:CACHE_VERSION,legacy:source('legacy'),v2:source('v2'),v2Meta:cache.v2Meta||null,extraMeta:cache.extraMeta||null,extraIds:cache.extraIds||[],legacyNames:source('legacyNames'),v2Names:source('v2Names'),
     ownIndex:cache.sourceStatus?.ownIndex?.state==='bundled'?null:savedProject(cache.ownIndex),ownCatalog:savedProject(cache.ownCatalog),ownState:cache.ownState,updated:cache.updated,partial:cache.partial,error:cache.error,sourceStatus:cache.sourceStatus};
 }
 function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node',defaultEnabled=false,seedCatalog=null}={}){
@@ -185,7 +186,7 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     await save();
   }
   async function bounded(url,limit,timeout,cacheMode='default'){
-    if(!(SOURCES.has(url)||C.audioUrl(url))||C.allowedUrl(url)!==url)throw fail('invalid-request');
+    if(!C.yandexUrl(url)&&(!(SOURCES.has(url)||C.audioUrl(url))||C.allowedUrl(url)!==url))throw fail('invalid-request');
     const ctrl=new AbortController();let timer;
     const expiry=new Promise((_,reject)=>{timer=setTimeout(()=>{ctrl.abort();reject(fail('timeout'))},timeout)});
     const work=(async()=>{
@@ -214,6 +215,15 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
     else{if(!Array.isArray(raw?.sources)||raw.sources.some(src=>!obj(src)||has(src,'tracksStorages')&&!Array.isArray(src.tracksStorages)))throw fail('invalid-catalog');
       for(const src of raw.sources)for(const storage of src.tracksStorages||[]){if(!obj(storage)||has(storage,'trackIds')&&!Array.isArray(storage.trackIds)||has(storage,'tracks')&&!obj(storage.tracks))throw fail('invalid-catalog');declared+=(Array.isArray(storage.trackIds)?storage.trackIds.length:0)+(obj(storage.tracks)?Object.keys(storage.tracks).length:0)}}
     const entries=externalRecords(parse(raw));if(declared&&!entries.size)throw fail('invalid-catalog');if(read)read(raw);return entries;
+  }
+  // Titles, covers and album places of the third source's tracks: asked from Yandex only when its ID list changes.
+  async function extraMetaFor(extra,extraRaw){
+    const ids=[...extra.keys()].sort(),same=cache?.extraMeta&&JSON.stringify(cache.extraIds||[])===JSON.stringify(ids);
+    let meta=same?cache.extraMeta:ids.length?await C.yandexMeta(ids,async url=>{try{return JSON.parse(await text(url))}catch{throw fail('invalid-catalog')}}).catch(()=>null):null;
+    if(!same&&ids.length&&!Object.keys(meta?.tracks||{}).length)meta=null;
+    meta=C.mergeMeta(extraRaw?C.v2Meta(extraRaw):null,meta);
+    if(meta)for(const [k,r] of extra)if(meta.tracks[k]&&!meta.tracks[k].durationMs&&r.durationMs)meta.tracks[k]={...meta.tracks[k],durationMs:r.durationMs};
+    return {meta:meta||(cache?.extraMeta??null),ids:meta?ids:cache?.extraIds||[]};
   }
   async function names(url){const map=C.markdownNames(await text(url));if(!map.size)throw fail('invalid-catalog');return map}
   async function projectSource(file,parse){const raw=await json(OWN+file);try{return {raw,parsed:parse(raw),updated:Date.now()}}catch{throw fail('invalid-catalog')}}
@@ -250,10 +260,10 @@ function createService({storagePath,fetchImpl=globalThis.fetch,networkMode='node
         sourceSnapshot(values[i],cache?.sourceStatus?.[key],all[i].status==='rejected'?all[i].reason||fail('network'):null,checkedAt)]));
       const updated=[old,extended,ownIndexResult,ownCatalogResult].some(x=>x.status==='fulfilled')?checkedAt:cache?.updated||0;
       const error=bundled.size?'Сеть недоступна для части источников; используется встроенный индекс, аудио требует сети':ownState==='unavailable'?'Проверенная база недоступна; сторонние записи требуют явного разрешения':ownState==='cached'?'Проверенная база недоступна; используются сохранённые данные':ownState==='partial'?'Проверенная база обновлена частично':partial?'Некоторые источники индекса недоступны':'';
-      const extra=await extraTask,extraMeta=extraRaw?C.v2Meta(extraRaw):cache?.extraMeta||null;
+      const extra=await extraTask,{meta:extraMeta,ids:extraIds}=extra?await extraMetaFor(extra,extraRaw):{meta:cache?.extraMeta||null,ids:cache?.extraIds||[]};
       const v2x=withExtra(v2,extra||new Map([...(cache?.v2||[])].filter(([,r])=>mine(r.url))));
       const next=assemble({legacy,v2:v2x,v2Meta:C.mergeMeta(freshMeta||cache?.v2Meta||null,extraMeta),legacyNames,v2Names,ownIndex,ownCatalog,ownState,updated,partial,error,sourceStatus});
-      next.extraMeta=extraMeta;
+      next.extraMeta=extraMeta;next.extraIds=extraIds;
       // Metadata/status refresh is not automatically a playback revision.
       // Compare eligible IDs and their ordered candidates, including fallbacks.
       // Only a changed mapping invalidates the renderer's in-flight audio/blobs.

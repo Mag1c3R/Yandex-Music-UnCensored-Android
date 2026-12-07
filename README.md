@@ -2,7 +2,7 @@
 
 <h1 align="center">Yandex-Music-UnCensored для Android</h1>
 
-Приложение для Android: веб-версия [Яндекс Музыки](https://music.yandex.ru) с модом [Yandex-Music-UnCensored](https://github.com/Iakovyt/Yandex-Music-UnCensored). Треки, которые Яндекс скрыл, снова находятся и играют: звук берётся из внешних баз. Приложение **обновляется само** с этого репозитория.
+Приложение для Android: веб-версия [Яндекс Музыки](https://music.yandex.ru) с модом Yandex-Music-UnCensored. Треки, которые Яндекс скрыл, снова находятся и играют: звук берётся из внешних баз. Приложение **обновляется само** с этого репозитория.
 
 <p align="center">
   <img src="docs/album.png" width="250" alt="Альбом, где Яндекс Музыка не даёт слушать треки: с модом они играют">
@@ -10,12 +10,7 @@
   <img src="docs/restored.png" width="250" alt="Восстановленные треки">
 </p>
 
-## Автор
-
-Мод придумал и написал **[Iakovyt](https://github.com/Iakovyt)**:
-
-- [Iakovyt/Yandex-Music-UnCensored](https://github.com/Iakovyt/Yandex-Music-UnCensored) — оригинальное расширение;
-- [Iakovyt/Yandex-Music-UnCensored-Desktop](https://github.com/Iakovyt/Yandex-Music-UnCensored-Desktop) — версия для приложения на Windows. Из неё взяты код мода и сервис каталога.
+## Источники
 
 Каталог треков собирают проекты [FckCensorData](https://github.com/Hazzz895/FckCensorData) и [FkCensorData](https://github.com/fcensor-data/FkCensorData). Индекс берётся из [Mag1c3R/Yandex-Music-UnCensored-Data](https://github.com/Mag1c3R/Yandex-Music-UnCensored-Data), он пополняется автоматически. Идея — [FckCensor](https://github.com/Hazzz895/FckCensor).
 

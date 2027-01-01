@@ -46,6 +46,9 @@ public class MainActivity extends Activity {
     private ServiceHost service;
     private JavaScriptReplyProxy pageProxy;
     private Updater updater;
+    private YamucCard card;
+    /** The screen is made anew (a new language, say), not launched. */
+    private static boolean recreated;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -135,6 +138,9 @@ public class MainActivity extends Activity {
 
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageFinished(WebView v, String url) { if (card != null) card.pageReady(); }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
                 String scheme = u.getScheme() == null ? "" : u.getScheme();
@@ -164,6 +170,8 @@ public class MainActivity extends Activity {
         if (state != null) web.restoreState(state);
         else web.loadUrl(HOME);
         updater = new Updater(this);
+        if (!recreated) card = new YamucCard(this, root);
+        recreated = false;
     }
 
     @Override
@@ -231,6 +239,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        recreated = isChangingConfigurations();
         PlaybackService.actions = null;
         if (updater != null) updater.destroy();
         PlaybackService.stop(this);
